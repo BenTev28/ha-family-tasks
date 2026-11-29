@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+import ipaddress
 import logging
 from urllib.parse import unquote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
@@ -23,6 +24,10 @@ _LOGGER = logging.getLogger(__name__)
 
 NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav", "cs": "http://calendarserver.org/ns/"}
 TIMEOUT = aiohttp.ClientTimeout(total=30)
+# A whole list in one REPORT is well under 1 MB for any family; this only
+# stops a misbehaving server from filling Home Assistant's memory.
+MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class CalDavError(Exception):
@@ -47,6 +52,10 @@ class NotFound(CalDavError):
 
 class SyncTokenInvalid(CalDavError):
     """The server no longer accepts our sync token."""
+
+
+class ForeignHref(CalDavError):
+    """The server pointed us at an address outside the configured account."""
 
 
 @dataclass
@@ -97,6 +106,10 @@ class CalDavClient:
         self._base = url.rstrip("/") + "/"
         parts = urlsplit(self._base)
         self._origin = f"{parts.scheme}://{parts.netloc}"
+        self._scheme = parts.scheme.lower()
+        self._port = parts.port or _DEFAULT_PORTS.get(self._scheme)
+        self._host = (parts.hostname or "").lower().rstrip(".")
+        self._domain = _parent_domain(self._host)
         token = base64.b64encode(f"{username}:{password}".encode()).decode()
         self._auth_header = f"Basic {token}"
         self._ssl: bool | None = None if verify_ssl else False
@@ -104,6 +117,28 @@ class CalDavClient:
     # -- low level --------------------------------------------------------
     def url_for(self, path: str) -> str:
         return urljoin(self._origin, path)
+
+    def _allowed(self, url: str) -> bool:
+        """Only send credentials where the configured account lives.
+
+        Hrefs come from the server.  Same scheme and port, and the configured
+        host or a sibling under its parent domain (iCloud answers
+        caldav.icloud.com with pNN-caldav.icloud.com).  Anything else, such
+        as plain http, another domain or an internal address, is refused.
+        """
+        try:
+            parts = urlsplit(url)
+            port = parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
+        except ValueError:
+            return False
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.scheme.lower() != self._scheme or port != self._port or not host:
+            return False
+        if parts.username is not None or parts.password is not None:
+            return False
+        if host == self._host:
+            return True
+        return self._domain is not None and host.endswith("." + self._domain)
 
     async def _request(
         self,
@@ -118,7 +153,9 @@ class CalDavClient:
         if body is not None and "Content-Type" not in (headers or {}):
             hdrs["Content-Type"] = "application/xml; charset=utf-8"
         hdrs.update(headers or {})
-        url = path if path.startswith("http") else self.url_for(path)
+        url = self.url_for(path)
+        if not self._allowed(url):
+            raise ForeignHref("the server referred to an address outside the configured account")
         _LOGGER.debug("%s %s", method, urlsplit(url).path)
         try:
             async with self._session.request(
@@ -130,7 +167,7 @@ class CalDavClient:
                 timeout=TIMEOUT,
                 allow_redirects=True,
             ) as resp:
-                text = await resp.text()
+                text = await _read_capped(resp)
                 status = resp.status
                 headers_out = {k.lower(): v for k, v in resp.headers.items()}
         except (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError, TimeoutError) as err:
@@ -142,7 +179,8 @@ class CalDavClient:
         if status == 412:
             raise PreconditionFailed("resource changed on the server")
         if status == 404:
-            raise NotFound(f"not found: {unquote(urlsplit(url).path)}")
+            # the last path segment only: collection paths contain the account name
+            raise NotFound(f"not found: {_leaf(url)}")
         if status not in ok:
             if status == 403 and "valid-sync-token" in text:
                 raise SyncTokenInvalid("sync token rejected")
@@ -285,6 +323,39 @@ class CalDavClient:
 
 
 # ---------------------------------------------------------------------------
+
+
+def _parent_domain(host: str) -> str | None:
+    """Domain whose subdomains count as the same account (None: exact host only)."""
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        return None
+    labels = host.split(".")
+    if len(labels) < 2:
+        return None
+    # cloud.example.com -> example.com; example.com -> example.com
+    return ".".join(labels[1:]) if len(labels) > 2 else host
+
+
+def _leaf(url: str) -> str:
+    return unquote(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]) or "/"
+
+
+async def _read_capped(resp: aiohttp.ClientResponse) -> str:
+    if resp.content_length is not None and resp.content_length > MAX_RESPONSE_BYTES:
+        raise CalDavError("server response too large")
+    body = bytearray()
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        body += chunk
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise CalDavError("server response too large")
+    try:
+        return body.decode(resp.charset or "utf-8", errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
 
 
 def _xml_escape(value: str) -> str:

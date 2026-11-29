@@ -5,6 +5,7 @@ Run via ./scripts_test.sh (starts Radicale) or set RADICALE_URL yourself.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import AsyncIterator
 from datetime import date
@@ -20,6 +21,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
+from custom_components.family_tasks import coordinator as coordinator_module
 from custom_components.family_tasks.backends.base import BackendConnectionError
 from custom_components.family_tasks.backends.caldav.client import CalDavClient, PreconditionFailed
 from custom_components.family_tasks.const import (
@@ -366,6 +368,33 @@ async def test_refresh_failure_raises_without_details(hass: HomeAssistant, entry
     assert "dav.example" not in str(err.value)
 
 
+async def test_refresh_calls_made_together_share_a_fetch(hass: HomeAssistant, entry, monkeypatch) -> None:
+    monkeypatch.setattr(coordinator_module, "MANUAL_REFRESH_COOLDOWN", 0)
+    coord = _coord(entry)
+    calls = 0
+    original = coord.async_refresh
+
+    async def counting() -> None:
+        nonlocal calls
+        calls += 1
+        await original()
+
+    monkeypatch.setattr(coord, "async_refresh", counting)
+    await asyncio.gather(
+        *(hass.services.async_call(DOMAIN, "refresh", {"list": LIST}, blocking=True) for _ in range(5))
+    )
+    # the first call fetches; the four that arrived meanwhile share one more
+    assert calls == 2
+
+
+async def test_rrule_with_line_break_rejected(hass: HomeAssistant, entry) -> None:
+    for rrule in ("FREQ=DAILY\nEXDATE:20261201T000000Z", "FREQ=DAILY\r\nRDATE:20261201", "FREQ=DAILY\x00"):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "add_task", {"list": LIST, "summary": "x", "rrule": rrule}, blocking=True
+            )
+
+
 async def test_delete_task(hass: HomeAssistant, entry, account) -> None:
     resp = await hass.services.async_call(
         DOMAIN, "add_task", {"list": LIST, "summary": "temp"}, blocking=True, return_response=True
@@ -384,6 +413,11 @@ async def test_no_credentials_in_logs_or_diagnostics(hass: HomeAssistant, entry,
     text = str(diag)
     assert PASSWORD not in text
     assert account["base"] not in text
+    # people, tags and list names are personal too; users post diagnostics publicly
+    for personal in ("person.hannah_tevelow", "Hannah", "Rachel", "Owen", "Micah", "Family To-Do", account["user"]):
+        assert personal not in text
+    assert diag["options"]["lists"] == 1
+    assert [a["color"] for a in diag["options"]["assignees"]] == [True, False, False, False]
 
 
 async def test_ws_config_reports_capabilities(hass: HomeAssistant, entry, hass_ws_client) -> None:

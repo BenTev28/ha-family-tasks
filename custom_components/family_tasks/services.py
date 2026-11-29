@@ -111,6 +111,10 @@ def _rrule(value: str | None) -> str | None:
     try:
         if not value.upper().startswith("FREQ=") and ";FREQ=" not in value.upper():
             raise ValueError
+        # one RRULE value only: a line break would let EXDATE/RDATE/DTSTART
+        # lines ride along into the stored task
+        if any(ch < " " or ch == "\x7f" for ch in value):
+            raise ValueError
         rrulestr(value, dtstart=datetime(2026, 1, 1))
     except (ValueError, TypeError):
         raise ServiceValidationError(
@@ -193,7 +197,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # whole account it belongs to (one coordinator polls all its lists).
         targets = [_for_list(hass, call.data["list"])[0]] if "list" in call.data else coordinators(hass)
         for coordinator in targets:
-            await coordinator.async_refresh()
+            await coordinator.async_manual_refresh()
             if not coordinator.last_update_success:
                 # The cause is logged by the coordinator; don't echo it here, as
                 # backend errors can carry server URLs.

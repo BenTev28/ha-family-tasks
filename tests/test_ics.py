@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from pathlib import Path
+import time
 from zoneinfo import ZoneInfo
 
+from dateutil.rrule import rrulestr
 import pytest
 
-from custom_components.family_tasks.backends.caldav.ics import ICalDocument, fold
-from custom_components.family_tasks.backends.caldav.vtodo import TaskEditor, VTodo, new_task_ical
+from custom_components.family_tasks.backends.caldav.ics import ICalDocument, escape_text, fold
+from custom_components.family_tasks.backends.caldav.vtodo import TaskEditor, VTodo, new_task_ical, next_occurrence
 
 TZ = ZoneInfo("America/Los_Angeles")
 NOW = datetime(2026, 11, 23, 20, 0, tzinfo=UTC)
@@ -210,3 +212,54 @@ def test_priority_labels(value: int, label: str | None) -> None:
     from custom_components.family_tasks.backends.caldav.vtodo import priority_from_ical
 
     assert priority_from_ical(value) == label
+
+
+# -- hardening ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("freq", ["YEARLY", "DAILY", "HOURLY", "MINUTELY", "SECONDLY"])
+def test_impossible_rrule_completes_without_stalling(freq: str) -> None:
+    # 30 February never happens: dateutil would search until the year 9999
+    raw = SAMPLE.replace("RRULE:FREQ=WEEKLY;COUNT=3;BYDAY=WE", f"RRULE:FREQ={freq};BYMONTH=2;BYMONTHDAY=30")
+    start = time.monotonic()
+    out, _ = edit(raw, lambda e: e.complete(NOW))
+    assert time.monotonic() - start < 2
+    assert VTodo.from_ical("/x", None, out, TZ).completed
+    assert f"RRULE:FREQ={freq};BYMONTH=2;BYMONTHDAY=30" in out  # the rule itself is kept
+
+
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        ("FREQ=DAILY", datetime(2026, 11, 24, 9, 0, tzinfo=TZ)),
+        ("FREQ=YEARLY;INTERVAL=20", datetime(2046, 11, 23, 9, 0, tzinfo=TZ)),
+        ("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", datetime(2028, 2, 29, 9, 0, tzinfo=TZ)),
+    ],
+)
+def test_next_occurrence_finds_real_dates(rule: str, expected: datetime) -> None:
+    seed = datetime(2026, 11, 23, 9, 0, tzinfo=TZ)
+    assert next_occurrence(rrulestr(rule, dtstart=seed), seed) == expected
+
+
+def test_next_occurrence_gives_up_on_impossible_rule() -> None:
+    seed = datetime(2026, 11, 23, 9, 0, tzinfo=TZ)
+    rule = rrulestr("FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30", dtstart=seed)
+    start = time.monotonic()
+    assert next_occurrence(rule, seed, budget=0.05) is None
+    assert time.monotonic() - start < 1
+
+
+def test_escape_text_drops_control_characters() -> None:
+    assert escape_text("a\rb\r\nc\nd") == "a\\nb\\nc\\nd"
+    assert escape_text("x\x00y\x1bz\tw") == "xyz\tw"
+
+
+def test_bare_cr_cannot_inject_a_property() -> None:
+    out, _ = edit(SAMPLE, lambda e: e.set_summary("Dishes\rSTATUS:COMPLETED"))
+    assert "STATUS:COMPLETED" not in [ln.split(";")[0] for ln in lines(out)]
+    assert VTodo.from_ical("/x", None, out, TZ).summary == "Dishes\nSTATUS:COMPLETED"
+
+
+def test_set_rrule_rejects_line_breaks() -> None:
+    with pytest.raises(ValueError):
+        edit(SAMPLE, lambda e: e.set_rrule("FREQ=DAILY\nEXDATE:20261201T000000Z"))

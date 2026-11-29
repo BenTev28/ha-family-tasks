@@ -4,14 +4,55 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
+import logging
+import sys
+import time
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dateutil.rrule import rrulestr
+from dateutil.rrule import rrule, rrulestr
 
 from ...model import Priority, Task
 from .ics import Component, ContentLine, ICalDocument, escape_text, split_list, unescape_text
 
+_LOGGER = logging.getLogger(__name__)
+
 PRIORITY_TO_ICAL = {Priority.HIGH: 1, Priority.MEDIUM: 5, Priority.LOW: 9}
+
+# Longest the next-occurrence search may hold the event loop. Real rules
+# answer in well under a millisecond; see next_occurrence().
+RRULE_SEARCH_BUDGET = 0.25
+
+
+class _SearchTimeout(Exception):
+    pass
+
+
+def next_occurrence(rule: rrule, after: datetime, budget: float = RRULE_SEARCH_BUDGET) -> datetime | None:
+    """``rule.after(after)``, giving up (None) once ``budget`` seconds pass.
+
+    A rule that can never match (``BYMONTH=2;BYMONTHDAY=30``, or an INTERVAL
+    that never lines up with a BYDAY) makes dateutil walk every period up to
+    the year 9999, which takes seconds and blocks Home Assistant.  UNTIL and
+    COUNT don't help: dateutil only checks them on dates it produces.  A
+    trace function on this thread checks the clock each time dateutil calls
+    into its helpers (every period) and aborts the walk.
+    """
+    deadline = time.monotonic() + budget
+
+    def tracer(frame: Any, event: str, arg: Any) -> None:
+        if time.monotonic() > deadline:
+            raise _SearchTimeout
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        return rule.after(after, inc=False)
+    except _SearchTimeout:
+        _LOGGER.debug("repeat rule produced no occurrence within %ss; treating the series as finished", budget)
+        return None
+    finally:
+        sys.settrace(previous)
 
 
 def priority_from_ical(value: int | None) -> Priority | None:
@@ -207,6 +248,8 @@ class TaskEditor:
             self._mark(self.todo.remove("RRULE"))
             return
         rrule = rrule.removeprefix("RRULE:").strip()
+        if any(ch < " " or ch == "\x7f" for ch in rrule):
+            raise ValueError("RRULE must be a single line")
         current = self.todo.first("RRULE")
         if current is not None and current.value.strip() == rrule:
             return
@@ -322,7 +365,7 @@ class TaskEditor:
         else:
             seed = old_due  # type: ignore[assignment]
         rule = rrulestr(";".join(f"{k}={v}" for k, v in parts.items()), dtstart=seed)
-        nxt = rule.after(seed, inc=False)
+        nxt = next_occurrence(rule, seed)  # type: ignore[arg-type]
         if nxt is None:
             return False
         if until_raw:

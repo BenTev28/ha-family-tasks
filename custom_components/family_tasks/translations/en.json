@@ -45,7 +45,8 @@
       "cannot_connect": "Could not reach the server. Check the host name, DNS and that it is reachable from Home Assistant.",
       "not_caldav": "The server answered, but not like a CalDAV server. Check the URL (for Nextcloud it ends in /remote.php/dav).",
       "no_task_lists": "No task lists were found for this account.",
-      "no_lists_selected": "Select at least one list."
+      "no_lists_selected": "Select at least one list.",
+      "wrong_account": "That is a different account (the server or username changed). Keep them as they are, or add the other account as a new integration."
     },
     "abort": {
       "already_configured": "This account is already configured.",

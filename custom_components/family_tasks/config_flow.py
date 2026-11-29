@@ -65,6 +65,13 @@ def _without_secrets(data: Mapping[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in (data or {}).items() if "password" not in k and "secret" not in k and "token" not in k}
 
 
+def _safe_unique_id(spec: BackendSpec, data: Mapping[str, Any]) -> str | None:
+    try:
+        return spec.unique_id(data)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class FamilyTasksConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow."""
 
@@ -161,7 +168,12 @@ class FamilyTasksConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             # empty secret fields keep the stored value (rotate only what was typed)
             data = {**entry.data, **{k: v for k, v in user_input.items() if v not in ("", None)}}
-            errors, _ = await spec.async_validate(self.hass, data)
+            # Same account first: otherwise a mistyped server address would be
+            # sent the stored password while validating.
+            if entry.unique_id is not None and _safe_unique_id(spec, data) != entry.unique_id:
+                errors = {"base": "wrong_account"}
+            else:
+                errors, _ = await spec.async_validate(self.hass, data)
             if not errors:
                 await self.async_set_unique_id(spec.unique_id(data))
                 self._abort_if_unique_id_mismatch(reason="wrong_account")

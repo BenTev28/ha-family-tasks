@@ -34,6 +34,7 @@ After you connect, pick the lists to show. A single list, or lists with "family"
   - Times use your Home Assistant time zone (`TZID`), with a `VTIMEZONE` added when needed.
   - All-day due dates stay date-only (`VALUE=DATE`).
 - **Credentials.** The password is sent only in the `Authorization` header. Logs and diagnostics never contain it, the server URL or list paths. The setup form rejects URLs that contain credentials.
+- **The password stays with your server.** Family Tasks only sends requests, and so the password, to the server you entered: same scheme (`https`) and port, and the same host or another host under the same parent domain (iCloud, for example, moves each account to its own `pNN-caldav.icloud.com`). If the server points anywhere else, the request is refused. Server responses are limited to 20 MB.
 
 ## Repeating tasks
 
@@ -43,6 +44,7 @@ Family Tasks does exactly what Tasks.org does (checked against its source code, 
 - **Counted repeats** (`COUNT`) count down. When none are left, or the `UNTIL` date has passed, the task is completed normally.
 - **Not marked completed:** the completed markers are removed rather than set, matching Tasks.org.
 - **The event:** `family_tasks_task_completed` fires with `recurring: true`.
+- **Rules that never repeat:** a rule with no next date (for example "every 30 February") completes the task normally. Family Tasks gives up looking after a quarter of a second, so such a rule can't stall Home Assistant.
 
 This matters because Tasks.org **won't** advance a repeating task that another app marked completed; it just shows it as done forever.
 

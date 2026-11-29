@@ -113,6 +113,24 @@ async def test_reconfigure_keeps_entry_and_password(hass: HomeAssistant) -> None
     assert entry.data["password"] == "new-pass"
 
 
+async def test_reconfigure_never_sends_stored_password_to_another_server(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="caldav:household@cloud.example.com",
+        data={**USER_INPUT, "backend": "caldav"},
+        options={CONF_LISTS: {COLLECTIONS[0].path: "Family To-Do"}, CONF_ASSIGNEES: []},
+    )
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    typo = {**USER_INPUT, "url": "https://cloud.exmaple.com/remote.php/dav", "password": ""}
+    with patch(DISCOVER, return_value=COLLECTIONS) as discover:
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], typo)
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "wrong_account"}
+    discover.assert_not_called()
+    assert entry.data["url"] == USER_INPUT["url"]
+
+
 async def test_options_flow(hass: HomeAssistant) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
