@@ -17,11 +17,16 @@ CRLF = "\r\n"
 _NAME_RE = re.compile(r"^([A-Za-z0-9-]+)")
 
 
+# RFC 5545 TEXT allows no control characters except HTAB; line breaks are
+# escaped as \n. Anything else (NUL, a lone CR, ...) is dropped so it can't
+# end the content line early in a lenient parser.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
 def escape_text(value: str) -> str:
     """Escape a TEXT value (RFC 5545 3.3.11)."""
-    return (
-        value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n")
-    )
+    value = _CONTROL_RE.sub("", value.replace("\r\n", "\n").replace("\r", "\n"))
+    return value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
 def unescape_text(value: str) -> str:

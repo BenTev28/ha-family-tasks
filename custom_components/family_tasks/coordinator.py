@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
+import time
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -42,6 +44,10 @@ from .const import (
 from .model import Task, TaskChange, WriteContext
 
 _LOGGER = logging.getLogger(__name__)
+
+# The refresh action (the card's Sync button) starts a fetch at most this
+# often per account, in seconds.
+MANUAL_REFRESH_COOLDOWN = 2.0
 
 type FamilyTasksConfigEntry = ConfigEntry[FamilyTasksCoordinator]
 
@@ -97,6 +103,8 @@ class FamilyTasksCoordinator(DataUpdateCoordinator[dict[str, ListState]]):
             Assignee(a[ATTR_PERSON], a[ATTR_TAG], a.get(ATTR_COLOR)) for a in entry.options.get(CONF_ASSIGNEES, [])
         ]
         self.completed_days: int = entry.options.get(CONF_COMPLETED_DAYS, DEFAULT_COMPLETED_DAYS)
+        self._manual_lock = asyncio.Lock()
+        self._manual_started: float | None = None
 
     # -- helpers ---------------------------------------------------------------
     @property
@@ -205,6 +213,24 @@ class FamilyTasksCoordinator(DataUpdateCoordinator[dict[str, ListState]]):
                             "assignees": now_assigned,
                         },
                     )
+
+    async def async_manual_refresh(self) -> None:
+        """Fetch now for the refresh action, rate limited per account.
+
+        Every caller gets a fetch that started after it asked.  Callers that
+        arrive while one is running share the next one, and fetches start at
+        least MANUAL_REFRESH_COOLDOWN apart, so a looping automation or many
+        open cards can't pile full fetches onto the server.
+        """
+        asked = time.monotonic()
+        async with self._manual_lock:
+            started = self._manual_started
+            if started is not None and started >= asked:
+                return  # a fetch began after this call; its result is fresh enough
+            if started is not None and (wait := started + MANUAL_REFRESH_COOLDOWN - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
+            self._manual_started = time.monotonic()
+            await self.async_refresh()
 
     # -- writes --------------------------------------------------------------------
     async def async_create(self, list_id: str, summary: str, change: TaskChange) -> str:
