@@ -8,9 +8,9 @@ Install Family Tasks from the **Marketplace** (Home Assistant 2026.11 and later)
 
 ### Beta versions (the Pre-release switch)
 
-Betas (versions like `0.1.0b2`) are published as GitHub pre-releases. The Marketplace ignores them unless you opt in:
+Betas (versions like `1.1.0b1`) are published as GitHub pre-releases. The Marketplace ignores them unless you opt in:
 
-- **With the switch off (the default):** you get final releases only. While there is no final release yet, the Marketplace installs the latest code on the main branch instead. The installed version then shows as a commit ID such as `7bed2f7`, and you may miss fixes that are only in a beta.
+- **With the switch off (the default):** you get final releases only.
 - **With the switch on:** betas are offered as updates too.
 
 To turn it on:
