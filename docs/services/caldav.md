@@ -50,6 +50,20 @@ This matters because Tasks.org **won't** advance a repeating task that another a
 
 Tasks.org's "repeat after completion" setting is stored only on each phone, and is never synced, so Home Assistant always repeats from the due date.
 
+## Apps that work with your lists
+
+Home Assistant and your other task apps all read and write the same tasks on your CalDAV server. An app that saves a task without the parts it doesn't understand removes them for everyone. Most of the time that's harmless, but repeating tasks are the exception.
+
+| App | Tasks, people, due dates | Repeating tasks | Tested |
+|---|---|---|---|
+| [Tasks.org](https://tasks.org) (Android) | ✅ | ✅ moves to the next date when completed, like Home Assistant does | November 2026 |
+| [Nextcloud Tasks](https://play.google.com/store/apps/details?id=com.nextcloud.tasks) (Android) | ✅ due times lose their time zone; Home Assistant reads them in its own | ❌ **removes the repeat rule** when you complete a repeating task, and marks it done | November 2026 |
+
+> [!WARNING]
+> **The Nextcloud Tasks Android app doesn't support repeating tasks. This is a limitation of that app, not of Family Tasks.** When it saves a repeating task, it writes the task back without its repeat rule (`RRULE`). The rule is then gone from the server for every app, so neither Home Assistant nor Tasks.org can move the task to its next date again. Use Tasks.org, or Home Assistant itself, to complete repeating tasks. To fix a task that lost its repeat, set the repeat again in the card.
+
+Other apps haven't been tested yet. Any app that doesn't support repeating tasks may do the same. If you try one, open an issue on GitHub with what you found and we'll add it here.
+
 ## Technical notes
 
 Family Tasks talks WebDAV directly through Home Assistant's own HTTP client, instead of using the `caldav` Python library. There are two reasons:
