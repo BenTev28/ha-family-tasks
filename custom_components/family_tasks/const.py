@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "family_tasks"
-VERSION = "1.0.0b4"  # must equal manifest.json "version" (tests/test_version.py)
+VERSION = "1.0.0"  # must equal manifest.json "version" (tests/test_version.py)
 PRODID = f"-//Home Assistant//family_tasks {VERSION}//EN"
 
 CONF_LISTS = "lists"
